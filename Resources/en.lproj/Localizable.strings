@@ -654,3 +654,15 @@
 "进程数" = "Processes";
 "部分系统进程可能受权限限制；关闭或最小化窗口后停止采样。" = "System permissions may hide some processes. Sampling stops when this window is closed or minimized.";
 "恢复系统网络设置需要相应权限。首次使用或授权过期时，macOS 可能要求输入管理员密码。" = "Restoring system network settings requires permission. macOS may ask for an administrator password the first time or when authorization expires.";
+// Widgets
+"代理小组件" = "Proxy widget";
+"其他程序设置的代理" = "Proxy set by another app";
+"尚未检测连接" = "Connection not checked";
+"打开 Proxi 读取配置" = "Open Proxi to load profiles";
+"操作中" = "Working";
+"查看最近确认的状态，点击开关或切换配置。" = "View the last confirmed state. Click to turn the proxy on or off or select a profile.";
+"缓存状态" = "Cached state";
+"记录时间" = "Recorded";
+"连接失败" = "Connection failed";
+"连接正常" = "Connection OK";
+"部分范围未生效" = "Some targets failed";

@@ -9,12 +9,13 @@ let package = Package(
     platforms: [.macOS(.v14)],
     dependencies: [
         .package(path: "Packages/ProxiProcess"),
+        .package(path: "Packages/ProxiWidgets"),
         .package(url: "https://github.com/whrss9527/Frit", exact: "0.1.0"),
     ],
     targets: [
         .executableTarget(
             name: "Proxi",
-            dependencies: ["ProxiProcess", .product(name: "FritCore", package: "Frit")],
+            dependencies: ["ProxiProcess", "ProxiWidgets", .product(name: "FritCore", package: "Frit")],
             path: "Sources/Proxi"
         ),
         .executableTarget(
