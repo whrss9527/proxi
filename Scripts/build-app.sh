@@ -97,7 +97,8 @@ if [ -n "${THIN_ARCHIVES:-}" ]; then
     rm -rf "$dir" && mkdir -p "$dir"
     ditto "$APP" "${dir}/Proxi.app"
     missing=""
-    for bin in "${dir}/Proxi.app/Contents/MacOS/Proxi"; do
+    bins=("${dir}/Proxi.app/Contents/MacOS/Proxi")
+    for bin in "${bins[@]}"; do
       [ -f "$bin" ] || continue
       archs="$(lipo -archs "$bin")"
       if [ "$archs" = "$arch" ]; then
