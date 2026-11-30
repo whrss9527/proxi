@@ -1,10 +1,13 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// iCloud 同步页：开关、状态、首次开启时的取舍。
+/// iCloud 同步页：开关、状态、首次开启时的取舍，以及设置的导入导出。
 struct SyncPage: View {
     @ObservedObject var state: AppState
     @ObservedObject var sync: CloudSync
+    @State private var importing: SyncedConfig?
+    @State private var transferMessage: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,6 +39,20 @@ struct SyncPage: View {
                         }
                     }
                 }
+                Section(L("导入与导出")) {
+                    HStack {
+                        Button(L("导出设置…")) { exportSettings() }
+                        Button(L("导入设置…")) { chooseImport() }
+                    }
+                    if let transferMessage {
+                        Text(transferMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(L("文件内容和 iCloud 同步的一样：全部代理配置和会同步的设置，不含密码。在另一台 Mac 上导入后，第一次开启带密码的配置时会请你输入一次。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Section(L("会同步什么")) {
                     Text(L("全部代理配置，以及「通用」「快捷键」和「自动化」页里的设置。登录时启动、上次使用的配置、更新提醒这些本机状态不同步。"))
                     Text(L("文件放在 iCloud 云盘的 Proxi 文件夹里。别的 Mac 上开启同步时会读到它，可以选择用 iCloud 的、用本机的，或者把两边合并。之后任何一台的改动几秒内就会出现在其他 Mac 上；两台同时改动时，以改动时间晚的为准。"))
@@ -55,7 +72,57 @@ struct SyncPage: View {
         } message: {
             Text(pendingMessage)
         }
+        .confirmationDialog(L("导入设置"), isPresented: importPresented, titleVisibility: .visible) {
+            Button(L("用文件里的替换本机的")) { finishImport(replace: true) }
+            Button(L("合并两边的配置")) { finishImport(replace: false) }
+            Button(L("取消"), role: .cancel) { importing = nil }
+        } message: {
+            Text(importMessage)
+        }
     }
+
+    private var importPresented: Binding<Bool> {
+        Binding(get: { importing != nil }, set: { if !$0 { importing = nil } })
+    }
+
+    private var importMessage: String {
+        guard let file = importing else { return "" }
+        return L("来自「%@」，导出于 %@，有 %@ 套配置；本机现在有 %@ 套。要怎么处理？", file.device, Self.dateFormatter.string(from: file.updatedAt), file.config.profiles.count, state.config.profiles.filter { !$0.engine }.count)
+    }
+
+    private func exportSettings() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Proxi.\(ConfigTransfer.fileExtension)"
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try ConfigTransfer.exportData(state.config).write(to: url, options: .atomic)
+            transferMessage = L("已导出到 %@", url.lastPathComponent)
+        } catch {
+            transferMessage = L("导出失败：%@", error.localizedDescription)
+        }
+    }
+
+    private func chooseImport() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            importing = try ConfigTransfer.read(Data(contentsOf: url))
+            transferMessage = nil
+        } catch {
+            transferMessage = L("没有导入，现有配置未改动：%@", error.localizedDescription)
+        }
+    }
+
+    private func finishImport(replace: Bool) {
+        guard let file = importing else { return }
+        importing = nil
+        state.importConfig(file.config, replace: replace)
+        transferMessage = L("已导入 %@ 套配置", file.config.profiles.count)
+    }
+
 
     private var toggle: Binding<Bool> {
         Binding(

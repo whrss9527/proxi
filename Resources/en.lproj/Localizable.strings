@@ -654,3 +654,16 @@
 "进程数" = "Processes";
 "部分系统进程可能受权限限制；关闭或最小化窗口后停止采样。" = "System permissions may hide some processes. Sampling stops when this window is closed or minimized.";
 "恢复系统网络设置需要相应权限。首次使用或授权过期时，macOS 可能要求输入管理员密码。" = "Restoring system network settings requires permission. macOS may ask for an administrator password the first time or when authorization expires.";
+
+/* 设置导入导出 */
+"导入与导出" = "Import and Export";
+"导出设置…" = "Export Settings…";
+"导入设置…" = "Import Settings…";
+"导入设置" = "Import Settings";
+"导出失败：%@" = "Export failed: %@";
+"已导出到 %@" = "Exported to %@";
+"已导入 %@ 套配置" = "Imported %@ profiles";
+"文件内容和 iCloud 同步的一样：全部代理配置和会同步的设置，不含密码。在另一台 Mac 上导入后，第一次开启带密码的配置时会请你输入一次。" = "The file contains the same data as iCloud sync: all proxy profiles and synced settings, without passwords. After importing on another Mac, you'll be asked for the password the first time you turn on a profile that needs one.";
+"来自「%@」，导出于 %@，有 %@ 套配置；本机现在有 %@ 套。要怎么处理？" = "From “%@”, exported %@, with %@ profiles. This Mac has %@. What would you like to do?";
+"没有导入，现有配置未改动：%@" = "Nothing was imported and your settings are unchanged: %@";
+"用文件里的替换本机的" = "Replace This Mac's Settings with the File";
