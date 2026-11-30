@@ -544,6 +544,7 @@ struct DiagnosticsPage: View {
     @State private var services: [NetworkServices.Service] = []
     @State private var logText = ""
     @State private var clearing = false
+    @State private var copiedReport = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -607,6 +608,15 @@ struct DiagnosticsPage: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(height: 220)
+                    HStack {
+                        Button(copiedReport ? L("已复制") : L("复制诊断信息")) {
+                            TerminalCommands.copy(DiagnosticReport.current(state: state))
+                            copiedReport = true
+                        }
+                        Text(L("包含版本、系统、各配置的类型和生效范围、最近 %@ 行日志；不含配置名、代理地址和密码。", DiagnosticReport.logLines))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -683,7 +693,7 @@ struct AboutPage: View {
                 .frame(maxWidth: 360)
             HStack(spacing: 10) {
                 Button("GitHub") { NSWorkspace.shared.open(AppInfo.repositoryURL) }
-                Button(L("反馈问题")) { NSWorkspace.shared.open(AppInfo.issuesURL) }
+                Button(L("反馈问题")) { NSWorkspace.shared.open(AppInfo.bugReportURL(version: DiagnosticReport.versionLine(.current))) }
             }
             Divider()
                 .padding(.horizontal, 40)
