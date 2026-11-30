@@ -22,3 +22,14 @@ sha=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json mergeCommit --jq '.mer
 [ -n "$sha" ] || { echo "::error::合并后没拿到合并提交"; exit 1; }
 echo "已合并：$sha"
 echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+# 用 GITHUB_TOKEN 合并时 GitHub 不会按「Closes #编号」关闭 issue，这里按合并请求关联的 issue 逐个关闭。
+# 关闭失败只告警：合并已经完成，不能因此跳过后面的发版。
+issues=$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$PR" \
+  -f query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 20) { nodes { number state } } } } }' \
+  --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[] | select(.state == "OPEN") | .number') ||
+  { echo "::warning::没读到 #$PR 关联的 issue，需要手动关闭"; exit 0; }
+for issue in $issues; do
+  gh issue close "$issue" --repo "$GITHUB_REPOSITORY" --reason completed --comment "已由 #$PR 合并进 $BASE（$sha）。" ||
+    echo "::warning::关闭 #$issue 失败，需要手动关闭"
+done

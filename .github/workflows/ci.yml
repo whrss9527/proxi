@@ -349,6 +349,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      issues: write
     outputs:
       sha: ${{ steps.merge.outputs.sha }}
     steps:
