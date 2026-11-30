@@ -11,7 +11,7 @@ codesign --verify --deep --strict "$APP"
 trap 'pluginkit -r "$WIDGET" >/dev/null 2>&1 || true' EXIT
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
 pluginkit -a "$WIDGET"
-for attempt in {1..15}; do
+for _ in {1..15}; do
   listing=$(pluginkit -m -A -D -v -i com.whrss9527.proxyswitch.widgets)
   [[ "$listing" == *com.whrss9527.proxyswitch.widgets* ]] && break
   sleep 1

@@ -125,7 +125,7 @@ final class Engine: ObservableObject {
     /// 流量统计变了（隔一会儿存一次），交给 AppState 写到本机状态里。
     var persistTraffic: ((TrafficStats) -> Void)?
 
-    private let runner = CoreRunner()
+    private let runner: CoreRunner
     /// 开虚拟网卡时内核要以 root 运行，经特权助手启动。
     private let helperRunner = HelperCoreRunner()
     /// 现在这个内核是经特权助手运行的。
@@ -145,6 +145,7 @@ final class Engine: ObservableObject {
     private var reconcileTask: Task<Void, Never>?
     /// 正在执行的 reconcile；后来的排在它后面，同一时间只有一个在动内核。
     private var reconcileChain: Task<Void, Never>?
+    private var shuttingDown = false
     private var connectionsTask: Task<Void, Never>?
     private var accumulator = TrafficAccumulator()
     private var trafficDirty = false
@@ -167,10 +168,20 @@ final class Engine: ObservableObject {
     /// 上次校验过的补丁内容和结果：补丁没变就不重复跑 mihomo -t。
     private var checkedPatch: (text: String, problem: String?)?
     private var lastSpeedSample: (date: Date, traffic: TrafficTotal)?
+    private var speedSamples: [SpeedSample] = []
+    private var speedHistoryVisible = false
+    private var settingsWindowVisible = false
+    var isSpeedHistoryPublishing: Bool { speedHistoryVisible }
     private var logTask: Task<Void, Never>?
     private var logSubscribers = 0
+    var isLiveLogStreaming: Bool { logTask != nil }
     private var pendingLog: [LogLine] = []
+    private var nextLogID = 0
+    var bufferedLiveLogCount: Int { pendingLog.count }
     private var logFlushScheduled = false
+    init(runner: CoreRunner = CoreRunner()) {
+        self.runner = runner
+    }
     /// 「最近的网速」保留的点数（每两秒一个，共两分钟）。
     static let speedHistoryLimit = 60
     static let liveLogLimit = 500
@@ -242,30 +253,36 @@ final class Engine: ObservableObject {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
         }
+        refreshTimer?.tolerance = 6
         // 规则集到期了就重新下载（间隔和订阅一样，默认 24 小时）。
         ruleUpdateTimer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.autoUpdateRuleSets() }
         }
+        ruleUpdateTimer?.tolerance = 180
         scheduleReconcile()
     }
 
-    /// 退出时停掉内核（经助手运行的也停掉，助手会恢复 IP 转发）。
-    func shutdown() {
+    /// 退出不再阻塞主线程；先禁止新启动，再等已排队的操作收尾。
+    func shutdown() async {
+        shuttingDown = true
+        reconcileTask?.cancel()
+        refreshTimer?.invalidate()
+        ruleUpdateTimer?.invalidate()
+        backfillTask?.cancel()
         stopPolling()
         saveTraffic(force: true)
-        if runningViaHelper {
-            helperRunner.stop()
-        } else {
-            runner.stop()
+        await enqueueLifecycle {
+            do { try await self.stopProcess() }
+            catch { Log.error("退出时停止内核失败：\(error.localizedDescription)") }
+            self.api = nil
+            self.shareStatus = .off
+            self.tunStatus = .off
         }
-        runningViaHelper = false
-        api = nil
-        shareStatus = .off
-        tunStatus = .off
     }
 
     /// 配置变了：该跑就跑（配置内容变了就重新加载），不该跑就停。多次调用合并成一次。
     func scheduleReconcile() {
+        guard !shuttingDown else { return }
         reconcileTask?.cancel()
         reconcileTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
@@ -275,16 +292,21 @@ final class Engine: ObservableObject {
     }
 
     /// 同一时间只让一个 reconcile 动内核：启动内核要等它响应，期间再来的（比如本机代理状态变了）排在后面执行。
-    func reconcile() async {
+    private func enqueueLifecycle<Value: Sendable>(_ operation: @escaping @MainActor () async -> Value) async -> Value {
         let previous = reconcileChain
-        let task = Task { @MainActor [weak self] in
-            if let previous {
-                await previous.value
-            }
-            await self?.performReconcile()
+        let task = Task { @MainActor in
+            if let previous { await previous.value }
+            return await operation()
         }
-        reconcileChain = task
-        await task.value
+        reconcileChain = Task { _ = await task.value }
+        return await task.value
+    }
+
+    func reconcile() async {
+        await enqueueLifecycle { [weak self] in
+            guard let self, !self.shuttingDown else { return }
+            await self.performReconcile()
+        }
     }
 
     private func performReconcile() async {
@@ -292,7 +314,8 @@ final class Engine: ObservableObject {
         let tun = effectiveTun
         guard wantsCore else {
             if api != nil || coreProcessRunning {
-                stopCore()
+                do { try await performStopCore() }
+                catch { reportStopFailure(error) }
             } else if status != .off {
                 status = .off
             }
@@ -303,7 +326,8 @@ final class Engine: ObservableObject {
         // 不然会报一串「还没有下载内核」的错，也可能运行一个没校验过的内核。
         guard coreReady() else {
             if api != nil || coreProcessRunning {
-                stopCore()
+                do { try await performStopCore() }
+                catch { reportStopFailure(error) }
             }
             return
         }
@@ -312,11 +336,11 @@ final class Engine: ObservableObject {
             if coreProcessRunning, let api {
                 if (tun != nil) != runningViaHelper {
                     // 开关虚拟网卡：内核换个方式运行（经助手以 root 运行，或者回到本机进程）。
-                    stopCore()
+                    try await performStopCore()
                     try await startCore(with: text)
                 } else if text != lastConfigText {
                     if portsChanged(from: lastConfigText, to: text) {
-                        stopCore()
+                        try await performStopCore()
                         try await startCore(with: text)
                     } else {
                         try write(text)
@@ -383,36 +407,46 @@ final class Engine: ObservableObject {
     }
 
     func restartCore() async {
-        stopCore()
-        await reconcile()
+        await enqueueLifecycle {
+            guard !self.shuttingDown else { return }
+            do {
+                try await self.performStopCore()
+                await self.performReconcile()
+            } catch { self.reportStopFailure(error) }
+        }
     }
 
     private func startCore(with text: String) async throws {
         status = .starting
-        CoreRunner.killStrays()
+        guard !shuttingDown else { throw CancellationError() }
+        let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let legacy = ["Proxi/core/config.yaml", "ProxySwitch/core/config.yaml"].map { support.appendingPathComponent($0) }
+        try await CoreRunner.killStrays(configs: [configURL] + legacy)
         try prepareDirectory()
         try write(text)
+        // 内核控制接口的密钥：自己运行时就是 secret，经助手运行时是助手换上的。
+        let apiSecret: String
         if effectiveTun != nil {
             // 虚拟网卡要 root：请特权助手把文件复制到它的目录，以 root 运行它那份内核。
             tunStatus = .starting
             let helper = helperRunner
             let source = Self.directory.path
             let files = helperFiles
-            try await Task.detached(priority: .userInitiated) {
-                try helper.start(source: source, files: files)
-            }.value
+            // root 的内核用助手换上的密钥（用户目录里那份配置里的密钥对它没用）。
+            apiSecret = try await helper.startAsync(source: source, files: files)
             runningViaHelper = true
             forwardingOn = false
         } else {
             guard let executable = CoreBinary.executableURL else { throw CoreRunnerError.missingBinary }
-            try runner.start(executable: executable, directory: Self.directory, config: configURL)
+            try await runner.start(executable: executable, directory: Self.directory, config: configURL)
+            apiSecret = secret
             runningViaHelper = false
         }
-        let api = CoreAPI(port: engineConfig.apiPort, secret: secret)
+        let api = CoreAPI(port: engineConfig.apiPort, secret: apiSecret)
         self.api = api
         var version: String?
         for _ in 0..<50 {
-            if !coreProcessRunning { break }
+            if shuttingDown || !coreProcessRunning { break }
             if let found = try? await api.version() {
                 version = found
                 break
@@ -421,7 +455,7 @@ final class Engine: ObservableObject {
         }
         guard let version else {
             let tail = logTail.split(separator: "\n").suffix(3).joined(separator: " ")
-            stopProcess()
+            try await stopProcess()
             self.api = nil
             throw CoreRunnerError.notReady(tail.isEmpty ? L("没有响应") : tail)
         }
@@ -439,9 +473,28 @@ final class Engine: ObservableObject {
         await verifyShare()
     }
 
-    func stopCore() {
+    @discardableResult
+    func stopCore(afterStopping: @escaping @MainActor () -> Void = {}) async -> Bool {
+        await enqueueLifecycle {
+            do {
+                try await self.performStopCore()
+                // 删除或重新下载与停止属于同一操作，后续 reconcile 不能从中间插入。
+                afterStopping()
+                return true
+            }
+            catch { self.reportStopFailure(error); return false }
+        }
+    }
+
+    private func reportStopFailure(_ error: Error) {
+        status = .failed(error.localizedDescription)
+        lastError = error.localizedDescription
+        Log.error("停止内核失败：\(error.localizedDescription)")
+    }
+
+    private func performStopCore() async throws {
         stopPolling()
-        stopProcess()
+        try await stopProcess()
         api = nil
         lastConfigText = nil
         status = .off
@@ -458,17 +511,19 @@ final class Engine: ObservableObject {
         exitNode = nil
         exitTask?.cancel()
         speedHistory = []
+        speedSamples = []
         lastSpeedSample = nil
         manualNodeCount = nil
         updateTunStatus()
     }
 
     /// 停掉内核进程（本机的或者助手那边的）。
-    private func stopProcess() {
+    private func stopProcess() async throws {
         if runningViaHelper {
-            helperRunner.stop()
+            let helper = helperRunner
+            await helper.stopAsync()
         } else {
-            runner.stop()
+            try await runner.stop()
         }
         runningViaHelper = false
         forwardingOn = false
@@ -476,7 +531,7 @@ final class Engine: ObservableObject {
 
     private func coreExited(_ code: Int32) {
         // 启动阶段的退出由 startCore 自己处理（配置错误时反复重启没有意义）。
-        guard api != nil, status != .starting else { return }
+        guard !shuttingDown, api != nil, status != .starting else { return }
         api = nil
         lastConfigText = nil
         stopPolling()
@@ -828,20 +883,28 @@ final class Engine: ObservableObject {
     }
 
     /// 按两次采样之间总流量的差算网速，留最近两分钟。
-    private func recordSpeed(_ total: TrafficTotal) {
-        let now = Date()
+    func recordSpeed(_ total: TrafficTotal, now: Date = Date()) {
         defer { lastSpeedSample = (now, total) }
         guard let last = lastSpeedSample else { return }
         let seconds = now.timeIntervalSince(last.date)
         guard seconds > 0.5 else { return }
         let up = max(0, total.upload - last.traffic.upload)
         let down = max(0, total.download - last.traffic.download)
-        var history = speedHistory
+        var history = speedSamples
         history.append(SpeedSample(date: now, upload: Int64(Double(up) / seconds), download: Int64(Double(down) / seconds)))
         if history.count > Self.speedHistoryLimit {
             history.removeFirst(history.count - Self.speedHistoryLimit)
         }
-        speedHistory = history
+        speedSamples = history
+        if speedHistoryVisible { speedHistory = history }
+    }
+
+    /// 后台保留统计，但只有连接页可见时才通知 SwiftUI 重画网速曲线。
+    func setSpeedHistoryVisible(_ visible: Bool) {
+        let visible = visible && settingsWindowVisible
+        guard visible != speedHistoryVisible else { return }
+        speedHistoryVisible = visible
+        if visible { speedHistory = speedSamples }
     }
 
     private func record(_ list: [CoreConnection]) {
@@ -1291,8 +1354,10 @@ final class Engine: ObservableObject {
             let (proxies, providers) = try await (proxiesTask, providersTask)
             let ruleProviders = (try? await ruleProvidersTask) ?? [:]
             let engine = engineConfig
-            currentSelection = proxies[Self.selectorGroup]?.now
-            autoNode = proxies[Self.autoGroup]?.now
+            let selection = proxies[Self.selectorGroup]?.now
+            let automatic = proxies[Self.autoGroup]?.now
+            if selection != currentSelection { currentSelection = selection }
+            if automatic != autoNode { autoNode = automatic }
             var list: [Node] = []
             var statuses: [UUID: SubscriptionStatus] = [:]
             for subscription in engine.activeSubscriptions {
@@ -1316,8 +1381,8 @@ final class Engine: ObservableObject {
             if list.map(\.name) != nodes.map(\.name) {
                 Log.info("读取到 \(list.count) 个节点")
             }
-            nodes = list
-            subscriptionStatus = statuses
+            if list != nodes { nodes = list }
+            if statuses != subscriptionStatus { subscriptionStatus = statuses }
             var groups: [GroupState] = []
             for group in engine.groups {
                 guard let proxy = proxies[group.name] else { continue }
@@ -1924,12 +1989,28 @@ final class Engine: ObservableObject {
 
     // MARK: - 实时日志
 
+    /// AppKit 隐藏窗口不一定使 SwiftUI onDisappear 执行，必须直接停止后台日志任务。
+    func setSettingsWindowVisible(_ visible: Bool) {
+        guard visible != settingsWindowVisible else { return }
+        settingsWindowVisible = visible
+        if !visible { setSpeedHistoryVisible(false) }
+        updateLiveLogSubscription()
+    }
+
     /// 高级页打开时订阅内核的实时日志，关掉时退订；内核重启后自动接上。
     func subscribeLiveLog() {
         logSubscribers += 1
+        updateLiveLogSubscription()
+    }
+
+    private func updateLiveLogSubscription() {
+        guard settingsWindowVisible, logSubscribers > 0 else {
+            logTask?.cancel()
+            logTask = nil
+            return
+        }
         guard logTask == nil else { return }
         logTask = Task { @MainActor [weak self] in
-            var nextID = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 guard let api = self.api, self.isRunning else {
@@ -1943,8 +2024,7 @@ final class Engine: ObservableObject {
                         guard let data = line.data(using: .utf8),
                               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                               let payload = json["payload"] as? String else { continue }
-                        nextID += 1
-                        self.appendLog(LogLine(id: nextID, date: Date(), level: (json["type"] as? String) ?? "info", text: payload))
+                        self.recordLiveLog(level: (json["type"] as? String) ?? "info", text: payload)
                     }
                 } catch {
                     // 内核重启或者停了：稍后重连。
@@ -1956,19 +2036,22 @@ final class Engine: ObservableObject {
 
     func unsubscribeLiveLog() {
         logSubscribers = max(0, logSubscribers - 1)
-        if logSubscribers == 0 {
-            logTask?.cancel()
-            logTask = nil
-        }
+        updateLiveLogSubscription()
     }
 
     func clearLiveLog() {
+        pendingLog.removeAll(keepingCapacity: true)
         liveLog = []
     }
 
     /// 日志一行行来得很快：先攒着，每 0.3 秒刷新一次界面。
-    private func appendLog(_ line: LogLine) {
-        pendingLog.append(line)
+    func recordLiveLog(level: String, text: String, date: Date = Date()) {
+        nextLogID += 1
+        // 分批丢弃最旧的待刷新日志，限制高流量时的内存，避免逐行删除导致反复搬移数组。
+        if pendingLog.count >= Self.liveLogLimit * 2 {
+            pendingLog.removeFirst(Self.liveLogLimit)
+        }
+        pendingLog.append(LogLine(id: nextLogID, date: date, level: level, text: text))
         guard !logFlushScheduled else { return }
         logFlushScheduled = true
         Task { @MainActor [weak self] in
@@ -1979,8 +2062,9 @@ final class Engine: ObservableObject {
 
     private func flushLog() {
         logFlushScheduled = false
+        guard !pendingLog.isEmpty else { return }
         var lines = liveLog + pendingLog
-        pendingLog = []
+        pendingLog.removeAll(keepingCapacity: true)
         if lines.count > Self.liveLogLimit {
             lines.removeFirst(lines.count - Self.liveLogLimit)
         }

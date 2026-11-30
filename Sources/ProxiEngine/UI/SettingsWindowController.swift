@@ -123,6 +123,11 @@ enum SidebarItem: Hashable {
 
 @MainActor
 final class SettingsNavigation: ObservableObject {
+    @Published private(set) var windowVisible = false
+
+    func setWindowVisible(_ visible: Bool) {
+        if visible != windowVisible { windowVisible = visible }
+    }
     // 跨窗口请求发出后保持用户点击的选中项，避免 List 先弹回原页再切到对方。
     @Published private(set) var requestedSidebarItem: SidebarItem?
     var sidebarItem: SidebarItem { requestedSidebarItem ?? .engine(page) }
@@ -167,6 +172,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             guard let self, let window = self.window, window.isVisible else { return }
             // 对方已经取得焦点并完成绘制，直接隐藏旧窗口，避免关闭动画露出桌面。
             window.orderOut(nil)
+            self.updateActivity()
         }
     }
 
@@ -187,6 +193,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window?.contentView?.layoutSubtreeIfNeeded()
         window?.displayIfNeeded()
         window?.makeKeyAndOrderFront(nil)
+        updateActivity()
         NSApp.activate(ignoringOtherApps: true)
         if let window {
             SettingsWindowSync.save(window.frame)
@@ -195,7 +202,20 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        updateActivity()
         announceWhenReady()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateActivity() }
+    func windowDidMiniaturize(_ notification: Notification) { updateActivity() }
+    func windowDidDeminiaturize(_ notification: Notification) { updateActivity() }
+
+    private func updateActivity() {
+        let visible = window?.isVisible == true && window?.isMiniaturized == false && !NSApp.isHidden && window?.occlusionState.contains(.visible) == true
+        let engine = AppState.shared.engine
+        engine.setSettingsWindowVisible(visible)
+        engine.setSpeedHistoryVisible(visible && navigation.page == .connections)
+        navigation.setWindowVisible(visible)
     }
 
     /// 激活是异步的；仅在窗口真正成为前台窗口且首帧画好后，才让另一边隐藏。
@@ -223,6 +243,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        AppState.shared.engine.setSettingsWindowVisible(false)
+        navigation.setWindowVisible(false)
         NSApp.setActivationPolicy(.accessory)
     }
 
@@ -286,6 +308,10 @@ struct SettingsRootView: View {
         // 两个进程的设置共同组成一个界面；交接焦点时控件不应先变灰再恢复。
         // 仅固定视觉状态，不改变窗口的真实焦点、键盘事件或应用激活权限。
         .environment(\.appearsActive, true)
+        .environment(\.settingsWindowVisible, navigation.windowVisible)
+        .onChange(of: navigation.windowVisible && navigation.page == .connections, initial: true) { _, visible in
+            state.engine.setSpeedHistoryVisible(visible)
+        }
         // 把配置文件拖进窗口就导入（先预览）。
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
             guard let provider = providers.first else { return false }
@@ -323,6 +349,17 @@ struct SettingsRootView: View {
         case .advanced: AdvancedPage(state: state, engine: state.engine, navigation: navigation)
         case .core: CorePage(state: state, core: state.core, engine: state.engine)
         }
+    }
+}
+
+private struct SettingsWindowVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var settingsWindowVisible: Bool {
+        get { self[SettingsWindowVisibleKey.self] }
+        set { self[SettingsWindowVisibleKey.self] = newValue }
     }
 }
 
@@ -384,6 +421,7 @@ struct CorePage: View {
     @ObservedObject var core: CoreDownload
     @ObservedObject var engine: Engine
     @State private var logText = ""
+    @State private var coreActionPending = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -396,16 +434,13 @@ struct CorePage: View {
                     LabeledContent(L("位置"), value: CoreDownload.directory.path)
                     HStack {
                         Button(core.isReady ? L("重新下载") : L("下载")) {
-                            core.remove()
-                            core.install()
+                            changeCore(reinstall: true)
                         }
-                        .disabled(core.isBusy)
+                        .disabled(coreActionPending || core.isBusy)
                         Button(L("删除内核"), role: .destructive) {
-                            // stopCore 连状态一起清掉：不然还显示在运行，写给 Proxi 的状态也说内核在运行。
-                            engine.stopCore()
-                            core.remove()
+                            changeCore(reinstall: false)
                         }
-                        .disabled(core.isBusy || !core.isReady)
+                        .disabled(coreActionPending || core.isBusy || !core.isReady)
                     }
                     Text(L("下载地址：%@；下载后先核对写在程序里的 SHA-256，对不上就不用。删除后代理引擎不能运行，下次打开时重新下载。", CorePin.asset()?.url.absoluteString ?? ""))
                         .font(.caption)
@@ -432,6 +467,19 @@ struct CorePage: View {
             .scrollContentBackground(.hidden)
         }
         .task { logText = Log.tail(lines: 120) }
+    }
+
+    @MainActor
+    private func changeCore(reinstall: Bool) {
+        guard !coreActionPending, !core.isBusy else { return }
+        coreActionPending = true
+        Task { @MainActor in
+            defer { coreActionPending = false }
+            await engine.stopCore {
+                core.remove()
+                if reinstall { core.install() }
+            }
+        }
     }
 
     @ViewBuilder

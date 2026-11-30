@@ -53,6 +53,7 @@ grep -q '"engine"' "$support/config.json" && { echo "代理引擎那条配置不
 echo "经代理引擎访问外网：$(curl -s -m 10 -x http://127.0.0.1:7890 -o /dev/null -w '%{http_code}' https://www.apple.com/library/test/success.html || true)"
 # 代理引擎自己的命令行：经它的本机控制接口操作。
 core="$engine/core/config.yaml"
+python3 Scripts/ci/check-dns-mapping.py "$bin" "$core"
 "$bin" status --json | tee "$RUNNER_TEMP/engine-status.json"
 grep -q '"engine"' "$RUNNER_TEMP/engine-status.json" || { echo "代理引擎的命令行读不到状态"; exit 1; }
 "$bin" nodes 测试
@@ -80,6 +81,23 @@ wait_for 30 "扩展设置窗口" dist/ci-window-ready com.whrss9527.proxyswitch.
 screencapture -x screenshots/engine-settings.png || true
 # 验证切换设置期间也不会临时进入 Dock（持续采样，而非只检查最终状态）。
 swift Scripts/check-settings-dock.swift "$app"
+# 隐藏的设置不会继续订阅实时日志或重画网速曲线；重新打开恢复。
+show_engine_page() {
+  open -a "$app"
+  wait_json "$bin" '.interface.settingsActive == true'
+  dist/ci-engine-page "$1"
+  wait_json "$bin" ".interface.settingsPage == \"$1\""
+}
+show_engine_page advanced
+wait_json "$bin" '.interface.settingsActive == true and .interface.liveLogStreaming == true'
+show_settings general
+wait_json "$bin" '.interface.settingsActive == false and .interface.liveLogStreaming == false and .interface.speedHistoryPublishing == false'
+show_engine_page advanced
+wait_json "$bin" '.interface.settingsActive == true and .interface.liveLogStreaming == true'
+show_engine_page connections
+wait_json "$bin" '.interface.settingsActive == true and .interface.liveLogStreaming == false and .interface.speedHistoryPublishing == true'
+show_settings general
+wait_json "$bin" '.interface.settingsActive == false and .interface.liveLogStreaming == false and .interface.speedHistoryPublishing == false'
 # 特权助手：装的时候核对内核的校验和，认不出的内核不装；装好以后经它以 root 运行内核（网关模式）。
 printf 'not the core' > "$RUNNER_TEMP/fake-core"; chmod +x "$RUNNER_TEMP/fake-core"
 # shellcheck disable=SC2024
@@ -134,6 +152,25 @@ wait_for 15 "Proxi 已退出" condition_13
 condition_14() { ! pgrep -x ProxiEngine >/dev/null; }
 wait_for 10 "扩展已退出" condition_14
 pgrep -x ProxiEngine >/dev/null && { echo "Proxi 退出时代理引擎应该跟着退出（下次打开 Proxi 再启动）"; exit 1; }
+# 直接信号退出来自主队列回调；须能完成 terminateLater 的异步清理，不能卡在嵌套循环。
+# 独立配置不开内核；仍使用刚验证过的可执行文件，避免这项回归额外下载。
+for test_signal in TERM INT HUP; do
+  (
+    export PROXI_ENGINE_DIR="$RUNNER_TEMP/termination-$test_signal"
+    export PROXI_CORE="$engine/bin/mihomo"
+    mkdir -p "$PROXI_ENGINE_DIR"
+    printf '{"autoCheckUpdates":false,"engine":{"enabled":false}}\n' > "$PROXI_ENGINE_DIR/config.json"
+    "$bin" > "$RUNNER_TEMP/termination-$test_signal.log" 2>&1 &
+    termination_pid=$!
+    trap 'kill -KILL "$termination_pid" 2>/dev/null || true; wait "$termination_pid" 2>/dev/null || true' EXIT
+    wait_json "$bin" '.proxy.state == "off"' 15
+    kill -s "$test_signal" "$termination_pid"
+    wait_for 10 "SIG$test_signal 正常退出" not_running ProxiEngine
+    wait "$termination_pid"
+    trap - EXIT
+    printf 'SIG%s：正常退出\n' "$test_signal"
+  )
+done
 # 代理引擎跟着退出了：正在用的「代理引擎」配置也要关掉，不然 git、系统代理都指向一个没人监听的端口。
 [ -z "$(git config --global --includes --get http.proxy || true)" ] || { echo "退出 Proxi 时没有关掉正在用的代理引擎配置（git 还指着它）"; cat "$support/proxi.log"; exit 1; }
 : > "$support/proxi.log"
@@ -145,6 +182,9 @@ wait_for 10 "关闭后扩展已退出" condition_16
 pgrep -x ProxiEngine && { echo "关闭扩展后代理引擎还在运行"; exit 1; }
 pgrep -x mihomo && { echo "关闭扩展后内核还在运行"; exit 1; }
 [ -z "$(git config --global --includes --get http.proxy || true)" ] || { echo "关闭扩展后 git 代理还在"; exit 1; }
+# enabled=false 在异步退出和删除之前写入；等实际文件消失，再保留原来的卸载断言。
+condition_removed() { [ ! -e "$app" ]; }
+wait_for 15 "下载的代理引擎已删除" condition_removed
 [ ! -e "$app" ] || { echo "「关闭并移除」后程序还在"; exit 1; }
 [ -f "$engine/config.json" ] && grep -q "测试订阅" "$engine/config.json" || { echo "关闭扩展不该删掉它的数据"; exit 1; }
 "$cli" status --json > "$RUNNER_TEMP/off-status.json"
