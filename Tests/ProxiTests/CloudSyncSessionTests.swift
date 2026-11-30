@@ -276,6 +276,101 @@ final class CloudSyncSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledQueuedWriteEndsBeforeHeldWriteAndNeverRuns() async throws {
+        let gate = Gate()
+        defer { gate.release() }
+        var written: [String] = []
+        let io = CloudSyncIO(read: { _ in nil }, write: { snapshot, _ in
+            if written.isEmpty { gate.wait() }
+            written.append(snapshot.config.profiles[0].name)
+        })
+        let session = CloudSyncSession()
+        let file = folder().appendingPathComponent("config.json")
+        let held = Task { try await io.write(self.synced(self.config("第一次")), to: file, session: session) }
+        await fulfillment(of: [gate.entered], timeout: 3)
+        let stale = Task { try await io.write(self.synced(self.config("已取消")), to: file, session: session) }
+        let latest = Task { try await io.write(self.synced(self.config("最新")), to: file, session: session) }
+        await Task.yield()
+        stale.cancel()
+        // 第一次写入还卡着，被取消的等待者已经结束。
+        do {
+            _ = try await stale.value
+            XCTFail("排队中的写入没有随任务取消")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(written, [])
+        gate.release()
+        _ = try await held.value
+        _ = try await latest.value
+        XCTAssertEqual(written, ["第一次", "最新"])
+    }
+
+    @MainActor
+    func testCancellingStartedWriteLetsItFinish() async throws {
+        let gate = Gate()
+        defer { gate.release() }
+        var writes = 0
+        let io = CloudSyncIO(read: { _ in nil }, write: { _, _ in
+            gate.wait()
+            writes += 1
+        })
+        let session = CloudSyncSession()
+        let file = folder().appendingPathComponent("config.json")
+        let started = Task { try await io.write(self.synced(self.config("本机")), to: file, session: session) }
+        await fulfillment(of: [gate.entered], timeout: 3)
+        started.cancel()
+        gate.release()
+        _ = try await started.value
+        XCTAssertEqual(writes, 1)
+    }
+
+    @MainActor
+    func testAlreadyCancelledTaskDoesNotQueue() async {
+        var reads = 0
+        let io = CloudSyncIO(read: { _ in
+            reads += 1
+            return nil
+        })
+        let session = CloudSyncSession()
+        let file = folder().appendingPathComponent("config.json")
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await io.read(at: file, session: session)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("已取消的任务仍然读了文件")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        // 串行队列上再排一个操作，确认之前没有漏排的读取。
+        _ = try? await io.read(at: file, session: session)
+        XCTAssertEqual(reads, 1)
+    }
+
+    @MainActor
+    func testManyCancelledWritesDuringHeldWriteOnlyRunLatest() async throws {
+        let gate = Gate()
+        defer { gate.release() }
+        var written: [String] = []
+        let io = CloudSyncIO(read: { _ in nil }, write: { snapshot, _ in
+            if written.isEmpty { gate.wait() }
+            written.append(snapshot.config.profiles[0].name)
+        })
+        let session = CloudSyncSession()
+        let file = folder().appendingPathComponent("config.json")
+        let held = Task { try await io.write(self.synced(self.config("第一次")), to: file, session: session) }
+        await fulfillment(of: [gate.entered], timeout: 3)
+        var previous: Task<String?, Error>?
+        for index in 0..<200 {
+            previous?.cancel()
+            let name = "第 \(index) 次"
+            previous = Task { try await io.write(self.synced(self.config(name)), to: file, session: session) }
+        }
+        gate.release()
+        _ = try await held.value
+        _ = try await previous?.value
+        XCTAssertEqual(written, ["第一次", "第 199 次"])
+    }
+
+    @MainActor
     func testValidInitialChoicesKeepCloudLocalAndMergeBehavior() async {
         for choice in [CloudSync.Choice.useCloud, .useLocal, .merge] {
             let local = config("本机")
