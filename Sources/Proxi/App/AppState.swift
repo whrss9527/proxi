@@ -1069,6 +1069,11 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 导入的设置：替换或合并后整个换掉，正在使用的配置和来自 iCloud 的一样处理；开着同步时随后写到 iCloud。
+    func importConfig(_ file: AppConfig, replace: Bool) {
+        applyRemoteConfig(ConfigTransfer.imported(file, into: config, replace: replace))
+    }
+
     /// 把别的程序设置的系统代理保存成配置。
     func saveExternalAsProfile() {
         guard var profile = snapshot.asProfile(name: L("系统代理")) else { return }
