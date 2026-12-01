@@ -207,6 +207,12 @@ enum AppInfo {
     static let repository = "whrss9527/proxi"
     static var repositoryURL: URL { URL(string: "https://github.com/\(repository)")! }
     static var issuesURL: URL { URL(string: "https://github.com/\(repository)/issues")! }
+    /// 新建问题反馈，预填版本和系统（对应 .github/ISSUE_TEMPLATE/bug.yml 里 id 为 version 的输入框）。
+    static func bugReportURL(version: String) -> URL {
+        var components = URLComponents(string: "https://github.com/\(repository)/issues/new")!
+        components.queryItems = [URLQueryItem(name: "template", value: "bug.yml"), URLQueryItem(name: "version", value: version)]
+        return components.url!
+    }
     /// 扩展页里「了解更多」打开的说明。
     static var extensionDocsURL: URL { URL(string: "https://github.com/\(repository)/blob/main/docs/extension.md")! }
 }
