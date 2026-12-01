@@ -654,3 +654,17 @@
 "进程数" = "Processes";
 "部分系统进程可能受权限限制；关闭或最小化窗口后停止采样。" = "System permissions may hide some processes. Sampling stops when this window is closed or minimized.";
 "恢复系统网络设置需要相应权限。首次使用或授权过期时，macOS 可能要求输入管理员密码。" = "Restoring system network settings requires permission. macOS may ask for an administrator password the first time or when authorization expires.";
+
+/* 诊断信息 */
+"复制诊断信息" = "Copy Diagnostics";
+"包含版本、系统、各配置的类型和生效范围、最近 %@ 行日志；不含配置名、代理地址和密码。" = "Includes the version, system, each profile's type and targets, and the last %@ log lines. Profile names, proxy addresses, and passwords are left out.";
+"芯片：%@" = "Chip: %@";
+"状态：%@" = "Status: %@";
+"已开启（%@）" = "On (%@)";
+"已关闭（下次开启%@）" = "Off (next: %@)";
+"未保存的配置" = "unsaved profile";
+"配置 %@" = "profile %@";
+"配置（%@ 个）" = "Profiles (%@)";
+"生效范围：%@" = "targets: %@";
+"需要登录" = "requires login";
+"，" = ", ";
