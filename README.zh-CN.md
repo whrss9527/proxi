@@ -18,6 +18,11 @@
   </p>
 </div>
 
+<p align="center">
+  <a href="docs/images/profiles-zh.jpg"><img src="docs/images/profiles-zh.jpg" width="49%" alt="代理配置，选中本机的 HTTP 和 HTTPS 代理"></a>
+  <a href="docs/images/general-zh.jpg"><img src="docs/images/general-zh.jpg" width="49%" alt="通用设置，可调整界面语言、启动方式和菜单栏图标"></a>
+</p>
+
 ### **Proxi** /ˈprɒk.si/
 
 念起来还是 **proxy**。

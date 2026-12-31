@@ -18,6 +18,11 @@
   </p>
 </div>
 
+<p align="center">
+  <a href="docs/images/profiles-en.jpg"><img src="docs/images/profiles-en.jpg" width="49%" alt="Proxy Profiles with a local HTTP and HTTPS proxy selected"></a>
+  <a href="docs/images/general-en.jpg"><img src="docs/images/general-en.jpg" width="49%" alt="General settings for language, startup and the menu bar icon"></a>
+</p>
+
 ### **Proxi** /ˈprɒk.si/
 
 Say it out loud and it's still **proxy**.
