@@ -1,4 +1,5 @@
 import Foundation
+import ProxiProcess
 import Security
 import SystemConfiguration
 
@@ -37,18 +38,33 @@ enum SystemServiceProxy {
         return result
     }
 
+    private struct Write: Sendable {
+        var plan: Plan
+        var commands: [[String]]
+    }
+
     static func apply(_ plans: [Plan],
+                      names: [String: String] = NetworkSetupNames.current(),
                       run: @escaping @Sendable (String, [String]) async throws -> ShellResult = { try await Shell.run($0, $1) },
                       authorize: (String) async throws -> ShellResult = { try await Shell.run(SystemProxy.osascriptPath, ["-e", $0], timeout: 180) }) async -> SystemServiceResult {
         let started = ContinuousClock.now
         defer { Log.info("系统代理写入：\(plans.count) 个服务，耗时 \(started.duration(to: .now))") }
         var result = SystemServiceResult()
-        var privileged: [Plan] = []
+        // 普通写入和管理员重试使用同一组参数。失败信息仍显示当前界面里的名称。
+        let writes = plans.compactMap { plan -> Write? in
+            guard let name = names[plan.id] else {
+                result.failures[plan.name] = SystemProxyError.noServices.localizedDescription
+                return nil
+            }
+            return Write(plan: plan, commands: plan.desired.commands(service: name))
+        }
+        var privileged: [Write] = []
         let attempts = await withTaskGroup(of: (Int, String?, Bool).self) { group in
-            for (index, plan) in plans.enumerated() {
+            for (index, write) in writes.enumerated() {
                 group.addTask {
+                    let plan = write.plan
                     do {
-                        for arguments in plan.desired.commands(service: plan.name) {
+                        for arguments in write.commands {
                             try Task.checkCancellation()
                             let command = try await run(SystemProxy.networksetupPath, arguments)
                             let text = Redact.secrets(command.trimmedOutput, known: plan.desired.passwords)
@@ -70,35 +86,36 @@ enum SystemServiceProxy {
             return collected.sorted { $0.0 < $1.0 }
         }
         for (index, error, admin) in attempts {
-            let plan = plans[index]
+            let plan = writes[index].plan
             if let error { result.failures[plan.name] = error }
-            else if admin { privileged.append(plan) }
+            else if admin { privileged.append(writes[index]) }
             else { result.succeeded.append(plan.id) }
         }
         guard !privileged.isEmpty else { return result }
         do {
             let command = try await authorize(authorizationScript(privileged))
             guard command.succeeded else {
-                throw SystemProxyError.needsAdmin(Redact.secrets(command.trimmedOutput, known: privileged.flatMap { $0.desired.passwords }))
+                throw SystemProxyError.needsAdmin(Redact.secrets(command.trimmedOutput, known: privileged.flatMap { $0.plan.desired.passwords }))
             }
             let statuses = parseStatuses(command.trimmedOutput)
-            for (index, plan) in privileged.enumerated() {
+            for (index, write) in privileged.enumerated() {
+                let plan = write.plan
                 if let status = statuses[index], status == nil { result.succeeded.append(plan.id) }
                 else { result.failures[plan.name] = Redact.secrets(statuses[index].flatMap { $0 } ?? L("无法读取"), known: plan.desired.passwords) }
             }
         } catch {
-            let text = Redact.secrets(error.localizedDescription, known: privileged.flatMap { $0.desired.passwords })
-            for plan in privileged { result.failures[plan.name] = text }
+            let text = Redact.secrets(error.localizedDescription, known: privileged.flatMap { $0.plan.desired.passwords })
+            for write in privileged { result.failures[write.plan.name] = text }
         }
         return result
     }
 
     /// shell 每个函数遇错只结束本服务；输出固定编号和 base64，避免错误文本混进状态协议。
-    static func authorizationScript(_ plans: [Plan]) -> String {
+    private static func authorizationScript(_ writes: [Write]) -> String {
         var lines: [String] = []
-        for (index, plan) in plans.enumerated() {
+        for (index, write) in writes.enumerated() {
             lines.append("service_\(index)() {")
-            for arguments in plan.desired.commands(service: plan.name) {
+            for arguments in write.commands {
                 let command = ([SystemProxy.networksetupPath] + arguments).map(Shell.shellQuote).joined(separator: " ")
                 lines.append("out=$(\(command) 2>&1); code=$?; if [ \"$code\" -ne 0 ]; then return 1; fi; case \"$out\" in *Error*) return 1;; esac")
             }
@@ -263,7 +280,8 @@ enum SystemServiceProxy {
 
 enum SystemServiceCleanup {
     static func direct(_ records: [String: SystemServiceBackup], also services: [String] = [], backend: ProxyBackend) async -> SystemServiceResult {
-        let read = backend.readSystemServices(also: Array(records.keys) + services)
+        // 只有旧版没有逐服务备份时，才用保存的名称匹配。改名后旧名可能已经被另一服务占用。
+        let read = backend.readSystemServices(also: records.isEmpty ? services : Array(records.keys))
         let plans = read.settings.map { item in
             SystemServiceProxy.Plan(id: item.id, name: item.name,
                 desired: DesiredProxy(offWithAutoDiscovery: records[item.id]?.autoDiscovery ?? item.snapshot.autoDiscovery,

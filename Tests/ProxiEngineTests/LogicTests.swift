@@ -565,6 +565,18 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(URLCommand.parse(URL(string: "proxi://settings?page=share")!), .settings(.share))
     }
 
+    func testNetworkSetupNamesUseActiveServiceIDs() throws {
+        let services = [
+            NetworkServices.Service(name: "雷雳网桥", bsdName: "bridge0", enabled: true, id: "bridge"),
+            .init(name: "以太网转换器(en4)", bsdName: "en4", enabled: true, id: "ethernet"),
+            .init(name: "停用", bsdName: "en5", enabled: false, id: "disabled")
+        ]
+        let names = ["bridge": "Thunderbolt Bridge", "ethernet": "Ethernet Adapter (en4)"]
+        XCTAssertEqual(try NetworkServices.select(services: services, names: names) { $0 == "en4" }, ["Ethernet Adapter (en4)"])
+        XCTAssertEqual(try NetworkServices.select(services: services, names: names) { _ in false }, ["Thunderbolt Bridge", "Ethernet Adapter (en4)"])
+        XCTAssertThrowsError(try NetworkServices.select(services: services, names: [:]) { _ in true })
+    }
+
     func testLocalNetworkAddresses() {
         // 只看有线、Wi‑Fi 和网桥，不含回环和链路本地地址。
         let addresses = LocalNetwork.ipv4Addresses()

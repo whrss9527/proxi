@@ -886,7 +886,8 @@ final class AppState: ObservableObject {
         }
         let before = persisted
         let legacy = persisted.originalSystemServices == nil && appliedTargets.contains(.system)
-        let read = backend.readSystemServices(also: newOnly && !legacy ? [] : Array((persisted.originalSystemServices ?? [:]).keys) + persisted.systemServices)
+        let previous = persisted.originalSystemServices.map { Array($0.keys) } ?? persisted.systemServices
+        let read = backend.readSystemServices(also: newOnly && !legacy ? [] : previous)
         var failures = read.failures
         var writable: [SystemServiceSettings] = []
         var created: [SystemServiceBackup] = []

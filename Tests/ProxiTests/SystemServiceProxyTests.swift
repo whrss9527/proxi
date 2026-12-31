@@ -281,9 +281,49 @@ final class SystemServiceProxyTests: XCTestCase {
         XCTAssertTrue(state.systemServiceBackupsUnreadable)
     }
 
+    func testDirectCleanupDoesNotSelectAnotherInactiveServiceByOldName() async throws {
+        let original = try service("owned", discovery: true)
+        var renamed = try service("owned", host: "debug.corp.example", enabled: true)
+        renamed.name = "Ethernet Adapter (en4)"
+        let replacement = try service("replacement", host: "corp.example", enabled: true)
+        XCTAssertEqual(original.name, replacement.name)
+        let backend = Backend([renamed, replacement], active: [])
+        let result = await SystemServiceCleanup.direct(["owned": backup(original)], also: [original.name], backend: backend)
+        XCTAssertEqual(result.succeeded, ["owned"])
+        XCTAssertTrue(result.failures.isEmpty)
+        XCTAssertEqual(backend.written, ["owned"])
+        XCTAssertEqual(backend.value("owned")?.snapshot.autoDiscovery, true)
+        XCTAssertEqual(backend.value("replacement"), replacement)
+    }
+
+    func testLocalizedServiceNamesUseCurrentIDForCommandsAndAuthorization() async throws {
+        let desired = DesiredProxy(offWithAutoDiscovery: false, bypassDomains: [])
+        let plans = [
+            SystemServiceProxy.Plan(id: "missing", name: "旧服务", desired: desired),
+            .init(id: "bridge", name: "雷雳网桥", desired: desired),
+            .init(id: "ethernet", name: "以太网转换器(en4)", desired: desired)
+        ]
+        let names = ["bridge": "Thunderbolt Bridge", "ethernet": "Ethernet Adapter (en4)", "replacement": "旧服务"]
+        let result = await SystemServiceProxy.apply(plans, names: names, run: { _, arguments in
+            XCTAssertTrue(["Thunderbolt Bridge", "Ethernet Adapter (en4)"].contains(arguments[1]))
+            return arguments[1] == "Thunderbolt Bridge"
+                ? ShellResult(output: "requires administrator", status: 1)
+                : ShellResult(output: "", status: 0)
+        }, authorize: { script in
+            XCTAssertTrue(script.contains("Thunderbolt Bridge"))
+            XCTAssertFalse(script.contains("雷雳网桥"))
+            XCTAssertFalse(script.contains("旧服务"))
+            XCTAssertFalse(script.contains("Ethernet Adapter"))
+            return ShellResult(output: "0\tOK\n", status: 0)
+        })
+        XCTAssertEqual(Set(result.succeeded), ["bridge", "ethernet"])
+        XCTAssertEqual(Array(result.failures.keys), ["旧服务"])
+    }
+
     func testCommandFailureDoesNotStopNextService() async throws {
         let desired = DesiredProxy(profile: Profile(name: "代理", color: "#2563eb", host: "corp.example", port: 8888))
-        let result = await SystemServiceProxy.apply([.init(id: "wifi", name: "Wi-Fi", desired: desired), .init(id: "ethernet", name: "Ethernet", desired: desired)], run: { _, arguments in
+        let result = await SystemServiceProxy.apply([.init(id: "wifi", name: "Wi-Fi", desired: desired), .init(id: "ethernet", name: "Ethernet", desired: desired)],
+            names: ["wifi": "Wi-Fi", "ethernet": "Ethernet"], run: { _, arguments in
             ShellResult(output: arguments[1] == "Wi-Fi" ? "Error: failed" : "", status: arguments[1] == "Wi-Fi" ? 1 : 0)
         }, authorize: { _ in XCTFail("普通错误不应触发提权"); return ShellResult(output: "", status: 1) })
         XCTAssertEqual(result.succeeded, ["ethernet"])
@@ -294,7 +334,8 @@ final class SystemServiceProxyTests: XCTestCase {
         let desired = DesiredProxy(profile: Profile(name: "代理", color: "#2563eb", host: "corp.example", port: 8888))
         let plans = [SystemServiceProxy.Plan(id: "wifi", name: "Wi-Fi", desired: desired), .init(id: "ethernet", name: "Ethernet", desired: desired)]
         var authorizationCount = 0
-        let result = await SystemServiceProxy.apply(plans, run: { _, _ in ShellResult(output: "requires administrator", status: 1) }, authorize: { script in
+        let result = await SystemServiceProxy.apply(plans, names: ["wifi": "Wi-Fi", "ethernet": "Ethernet"],
+            run: { _, _ in ShellResult(output: "requires administrator", status: 1) }, authorize: { script in
             authorizationCount += 1
             XCTAssertTrue(script.contains("service_0")); XCTAssertTrue(script.contains("service_1"))
             return ShellResult(output: "0\tERR\t" + Data("Error: unavailable".utf8).base64EncodedString() + "\n1\tOK\n", status: 0)

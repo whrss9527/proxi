@@ -35,20 +35,17 @@ enum SystemProxy {
     /// 免得开启时在用、现在没在用的服务（比如拔掉的网线）一直留着代理，下次用它上网时还指向原来的代理）；已经不存在的服务跳过。
     @discardableResult
     static func apply(_ desired: DesiredProxy, also extra: [String] = []) async throws -> [String] {
-        var services = NetworkServices.targetServiceNames()
-        if !extra.isEmpty {
-            let existing = Set(NetworkServices.all().map(\.name))
-            for name in extra where existing.contains(name) && !services.contains(name) {
-                services.append(name)
-            }
+        let all = NetworkServices.all()
+        var services = NetworkServices.selectServices(services: all, isActive: NetworkServices.isActive(bsdName:))
+        for service in all where extra.contains(service.name) && !services.contains(service) {
+            services.append(service)
         }
         guard !services.isEmpty else { throw SystemProxyError.noServices }
-        let all = NetworkServices.all()
-        let result = await SystemServiceProxy.apply(services.map { name in
-            .init(id: all.first { $0.name == name }?.id ?? name, name: name, desired: desired)
+        let result = await SystemServiceProxy.apply(services.map { service in
+            .init(id: service.id, name: service.name, desired: desired)
         })
         if let error = result.error { throw SystemProxyError.command(error) }
-        return services
+        return services.map(\.name)
     }
 
     static func isAdminError(_ text: String) -> Bool {
@@ -107,10 +104,6 @@ enum NetworkServices {
     }
 
     /// 要写入代理设置的服务名：接口有地址的服务；一个都没有时（离线）写全部启用的服务，这样联网后设置也是生效的。
-    static func targetServiceNames() -> [String] {
-        select(services: all(), isActive: isActive(bsdName:))
-    }
-
     static func select(services: [Service], isActive: (String) -> Bool) -> [String] {
         selectServices(services: services, isActive: isActive).map(\.name)
     }
