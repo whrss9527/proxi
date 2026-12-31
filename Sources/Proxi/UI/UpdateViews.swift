@@ -358,7 +358,7 @@ struct ReleaseNotes: View {
     var text: String
 
     var body: some View {
-        Text(Self.attributed(text))
+        Text(Self.attributed(Changelog.localizedNotes(text, english: AppLanguage.isEnglish)))
             .font(.system(size: 12))
             .textSelection(.enabled)
     }

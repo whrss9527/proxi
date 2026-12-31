@@ -14,13 +14,10 @@ if [ "$state" = "published" ]; then
   echo "::error::$TAG 已公开，禁止覆盖"; exit 1
 fi
 version="${TAG#v}"
-awk -v header="## ${version}（" '/^## /{if (printing) exit; if (index($0,header)==1) {printing=1;next}} printing' CHANGELOG.md > notes.md
-[ -s notes.md ] || { echo "CHANGELOG.md 中没有候选版本"; exit 1; }
-if grep -qiE '代理引擎|Proxi-Engine|mihomo|内核|机场|翻墙|科学上网|GFW|VPN|netflix|youtube|chatgpt|telegram|流媒体' notes.md; then
+python3 "$(dirname "$0")/release_notes.py" "$version" > notes.md
+if grep -qiE '代理引擎|Proxi-Engine|Proxy Engine|mihomo|内核|订阅|节点|机场|翻墙|科学上网|GFW|VPN|netflix|youtube|chatgpt|telegram|流媒体' notes.md; then
   echo "发布说明含不应公开的文字"; exit 1
 fi
-printf '\n已用 Developer ID 签名并通过苹果公证，Intel 与 Apple 芯片均通过最终附件安装门禁。\n' >> notes.md
-printf '\n手动安装请下载 Proxi-macos.dmg，打开后把 Proxi 拖到右侧「应用程序」文件夹。ZIP 附件保留用于应用内更新。\n' >> notes.md
 if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
   git fetch --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
   [ "$(git rev-parse "$TAG^{commit}")" = "$RELEASE_SOURCE_SHA" ] || { echo "标签已改变"; exit 1; }

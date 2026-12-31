@@ -48,6 +48,21 @@ enum Changelog {
         return (version, date.isEmpty ? nil : date)
     }
 
+    /// 逐版选取更新说明。旧版单语内容和不完整的发布说明保留全文，避免丢失信息。
+    static func localizedNotes(_ text: String, english: Bool) -> String {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let chineseHeading = "### 中文"  // l10n-ignore：更新日志的固定格式
+        let englishHeading = "### English"
+        let markers = lines.indices.filter { lines[$0] == chineseHeading || lines[$0] == englishHeading }
+        guard markers.count == 2, lines[markers[0]] == chineseHeading, lines[markers[1]] == englishHeading,
+              lines[..<markers[0]].allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty })
+        else { return text }
+        let zh = lines[(markers[0] + 1)..<markers[1]].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let en = lines[(markers[1] + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !zh.isEmpty, !en.isEmpty else { return text }
+        return english ? en : zh
+    }
+
     /// 比 current 新、不比 latest 新的几版，新的在前。
     static func releases(_ all: [Release], after current: String, upTo latest: String) -> [Release] {
         all.filter { AppVersion.isNewer($0.version, than: current) && !AppVersion.isNewer($0.version, than: latest) }

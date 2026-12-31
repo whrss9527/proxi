@@ -264,6 +264,18 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(Changelog.heading("## 0.16.0-beta.1")?.version, "0.16.0-beta.1")
     }
 
+    func testBilingualReleaseNotes() {
+        let body = "### 中文\r\n\r\n- 修正\r\n\r\n### English\r\n\r\n- Fix\r\n- More\r\n"
+        XCTAssertEqual(Changelog.localizedNotes(body, english: true), "- Fix\n- More")
+        XCTAssertEqual(Changelog.localizedNotes(body, english: false), "- 修正")
+        let versions = Changelog.parse("## 1.1.0\n" + body + "## 1.0.0\n- 旧版")
+        XCTAssertEqual(versions.map { Changelog.localizedNotes($0.notes, english: true) }, ["- Fix\n- More", "- 旧版"])
+        for original in ["- 历史说明", "### 中文\n正文\n### English\n ", "### English\n- Only", "前言\n" + body, body + body] {
+            XCTAssertEqual(Changelog.localizedNotes(original, english: true), original)
+            XCTAssertEqual(Changelog.localizedNotes(original, english: false), original)
+        }
+    }
+
     func testChangelogBetweenVersions() {
         // 文件里的顺序乱了也是新的在前。
         let all = Changelog.parse("## 0.14.3（2026-10-01）\n- c\n## 0.15.0（2026-10-03）\n- e\n## 0.14.4（2026-10-02）\n- d\n## 0.14.1（2026-10-01）\n- b\n## 0.12.0（2026-09-30）\n- a")

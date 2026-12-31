@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.21.2（2026-12-31）
+
+### 中文
+
+- 「设置 → 关于」按界面语言显示每一版的更新说明。没有英文说明的旧版本仍显示原文。
+
+### English
+
+- Settings → About now shows each version’s release notes in the app’s language. Older releases without English notes keep their original text.
+
 ## 0.20.0（2026-11-30）
 
 - 诊断页新增「复制诊断信息」：一次复制版本、系统、当前状态、各配置的类型和生效范围以及最近的日志，配置名、代理地址和密码不会带上。

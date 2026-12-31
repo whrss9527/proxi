@@ -22,6 +22,9 @@ elif tool=="gh":
     if args[0]=="api":
         if "--method" in args and args[args.index("--method")+1]=="POST":
             value=json.loads(Path(args[args.index("--input")+1]).read_text())
+            assert value["body"].startswith("### 中文") and "修正发行包安装验证。" in value["body"]
+            assert "### English" in value["body"] and "Fix installation checks." in value["body"]
+            assert value["body"].count("Proxi-macos.dmg")==2
             value["id"]=411323629
             if os.environ["FAKE_CREATED_PUBLIC"]=="1":value["draft"]=False
             state["created"]=True;state_path.write_text(json.dumps(state))
@@ -66,7 +69,7 @@ class PublishReleaseTests(unittest.TestCase):
             (candidate/"SHA256SUMS.txt").write_text("".join(f"{sha}  {name}\n" for name,sha in identity["archives"].items()))
             receipts=root/"receipts";receipts.mkdir()
             for arch in ["arm64","x86_64"]:(receipts/f"{arch}.json").write_text(json.dumps({"architecture":arch,"candidate":identity}))
-            (root/"CHANGELOG.md").write_text("## 0.17.0（2026-10-13）\n\n- 修正发行包安装验证。\n")
+            (root/"CHANGELOG.md").write_text("## 0.17.0（2026-10-13）\n\n### 中文\n\n- 修正发行包安装验证。\n\n### English\n\n- Fix installation checks.\n")
             tools=root/"bin";tools.mkdir();mock=tools/"mock.py";mock.write_text(MOCK);mock.chmod(0o755)
             for name in ["git","gh"]:(tools/name).symlink_to(mock)
             state=root/"state.json";state.write_text("{}")
