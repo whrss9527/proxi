@@ -34,7 +34,7 @@ enum SystemProxy {
 
     /// 写入代理设置。
     static func apply(_ desired: DesiredProxy) async throws {
-        let services = NetworkServices.targetServiceNames()
+        let services = try NetworkServices.targetServiceNames()
         guard !services.isEmpty else { throw SystemProxyError.noServices }
         let batches = services.map { desired.commands(service: $0) }
         let started = ContinuousClock.now
@@ -84,6 +84,7 @@ enum NetworkServices {
         var name: String
         var bsdName: String?
         var enabled: Bool
+        var id: String
     }
 
     /// 当前网络位置里的服务，按系统的服务顺序。
@@ -102,8 +103,9 @@ enum NetworkServices {
             if let interface = SCNetworkServiceGetInterface(service) {
                 bsdName = SCNetworkInterfaceGetBSDName(interface) as String?
             }
-            let item = Service(name: name, bsdName: bsdName, enabled: SCNetworkServiceGetEnabled(service))
-            if let id = SCNetworkServiceGetServiceID(service) as String? {
+            let id = (SCNetworkServiceGetServiceID(service) as String?) ?? ""
+            let item = Service(name: name, bsdName: bsdName, enabled: SCNetworkServiceGetEnabled(service), id: id)
+            if !id.isEmpty {
                 byID[id] = item
             } else {
                 unordered.append(item)
@@ -126,17 +128,20 @@ enum NetworkServices {
     }
 
     /// 要写入代理设置的服务名：接口有地址的服务；一个都没有时（离线）写全部启用的服务，这样联网后设置也是生效的。
-    static func targetServiceNames() -> [String] {
-        select(services: all(), isActive: isActive(bsdName:))
+    static func targetServiceNames() throws -> [String] {
+        try select(services: all(), names: NetworkSetupNames.current(), isActive: isActive(bsdName:))
     }
 
-    static func select(services: [Service], isActive: (String) -> Bool) -> [String] {
+    static func select(services: [Service], names: [String: String], isActive: (String) -> Bool) throws -> [String] {
         let enabled = services.filter { $0.enabled && !$0.name.isEmpty }
         let active = enabled.filter { service in
             guard let bsdName = service.bsdName, !bsdName.isEmpty else { return false }
             return isActive(bsdName)
         }
-        return (active.isEmpty ? enabled : active).map(\.name)
+        return try (active.isEmpty ? enabled : active).map { service in
+            guard let name = names[service.id] else { throw SystemProxyError.noServices }
+            return name
+        }
     }
 }
 
